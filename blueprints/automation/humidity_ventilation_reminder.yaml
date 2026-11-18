@@ -1,0 +1,110 @@
+blueprint:
+  name: High humidity – ventilation reminder
+  description: >
+    Sends a push notification when the humidity in a room stays above a limit
+    for a while (kitchen, bathroom, laundry). The notification disappears again
+    when the humidity has dropped below a lower limit.
+  domain: automation
+  source_url: https://github.com/matthiasnattke/ha-blueprints/blob/main/blueprints/automation/humidity_ventilation_reminder.yaml
+  input:
+    humidity:
+      name: Humidity sensor
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: humidity
+    room:
+      name: Room name
+      default: Kitchen
+      selector:
+        text: {}
+    above:
+      name: Remind above
+      default: 65
+      selector:
+        number:
+          min: 40
+          max: 95
+          unit_of_measurement: "%"
+    below:
+      name: Clear below
+      description: Should be a few percent lower than the reminder limit, so the notification does not flicker.
+      default: 60
+      selector:
+        number:
+          min: 30
+          max: 90
+          unit_of_measurement: "%"
+    duration:
+      name: Humid for at least
+      default: 15
+      selector:
+        number:
+          min: 1
+          max: 120
+          unit_of_measurement: min
+    notify_device:
+      name: Phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    quiet_start:
+      name: No reminders after
+      default: "23:00:00"
+      selector:
+        time: {}
+    quiet_end:
+      name: No reminders before
+      default: "07:00:00"
+      selector:
+        time: {}
+
+mode: single
+
+variables:
+  room: !input room
+  sensor: !input humidity
+  tag: "humidity-{{ sensor | replace('.', '-') }}"
+
+triggers:
+  - trigger: numeric_state
+    entity_id: !input humidity
+    above: !input above
+    for:
+      minutes: !input duration
+    id: humid
+  - trigger: numeric_state
+    entity_id: !input humidity
+    below: !input below
+    id: dry
+
+actions:
+  - choose:
+      - alias: Dry again – remove the notification
+        conditions:
+          - condition: trigger
+            id: dry
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            message: clear_notification
+            data:
+              tag: "{{ tag }}"
+      - alias: Humid – remind
+        conditions:
+          - condition: trigger
+            id: humid
+          - condition: time
+            after: !input quiet_end
+            before: !input quiet_start
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            title: "{{ room }}: humid air"
+            message: "Humidity {{ states(sensor) | float(0) | round(0) | int }} % – a short airing helps."
+            data:
+              tag: "{{ tag }}"

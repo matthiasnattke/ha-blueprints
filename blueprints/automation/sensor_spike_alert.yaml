@@ -1,0 +1,77 @@
+blueprint:
+  name: Sensor spike alert
+  description: >
+    Some sensors occasionally send a single impossible value – for example a
+    weather station reporting UV index 14 for a few seconds. Such a spike stays
+    in the long-term statistics and shows up as the monthly or yearly maximum.
+
+    This blueprint creates a notification in Home Assistant whenever the sensor
+    goes above a value that is impossible at your location, with date and time,
+    so you can correct the statistics (Developer tools → Statistics).
+  domain: automation
+  source_url: https://github.com/matthiasnattke/ha-blueprints/blob/main/blueprints/automation/sensor_spike_alert.yaml
+  input:
+    sensor:
+      name: Sensor
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    above:
+      name: Impossible above
+      description: A value that the sensor can never really reach at your location.
+      selector:
+        number:
+          min: -1000
+          max: 100000
+          step: 0.1
+          mode: box
+    max_duration:
+      name: Only short spikes
+      description: Ignore values that stay above the limit longer than this (those may be real). 0 = always notify.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: s
+          mode: box
+
+mode: queued
+max: 10
+
+variables:
+  sensor: !input sensor
+  max_duration: !input max_duration
+
+triggers:
+  - trigger: numeric_state
+    entity_id: !input sensor
+    above: !input above
+
+conditions:
+  - "{{ trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable'] }}"
+
+actions:
+  - variables:
+      value: "{{ trigger.to_state.state }}"
+      at: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+  - if:
+      - "{{ max_duration | int > 0 }}"
+    then:
+      - wait_for_trigger:
+          - trigger: numeric_state
+            entity_id: !input sensor
+            below: !input above
+        timeout:
+          seconds: "{{ max_duration | int }}"
+      - condition: template
+        value_template: "{{ wait.trigger is not none }}"
+  - action: persistent_notification.create
+    data:
+      notification_id: "spike-{{ sensor | replace('.', '-') }}"
+      title: "Implausible value: {{ state_attr(sensor, 'friendly_name') or sensor }}"
+      message: >-
+        On {{ at }} the sensor reported {{ value }}{{ ' ' ~ state_attr(sensor, 'unit_of_measurement') if state_attr(sensor, 'unit_of_measurement') else '' }}.
+        This is most likely a transmission error. The hour can be corrected in
+        Developer tools → Statistics, otherwise charts and maximum values stay wrong.

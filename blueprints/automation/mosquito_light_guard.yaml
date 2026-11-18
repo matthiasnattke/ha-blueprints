@@ -1,0 +1,160 @@
+blueprint:
+  name: Mosquito light guard
+  description: >
+    Keeps insects out on summer evenings: when a balcony or patio door opens,
+    the lights in the room switch off and come back exactly as they were when
+    the door closes. While the door is open, any light that is switched on –
+    by a switch, a scene or a voice command – is limited to a low brightness.
+
+    A second group of lights (e.g. a stairway) can get its own, higher limit.
+  domain: automation
+  source_url: https://github.com/matthiasnattke/ha-blueprints/blob/main/blueprints/automation/mosquito_light_guard.yaml
+  input:
+    door:
+      name: Door or window
+      description: Contact sensor (on = open)
+      selector:
+        entity:
+          filter:
+            - domain: [binary_sensor, input_boolean]
+    lights:
+      name: Lights in the room
+      description: Single lights, not light groups, so each lamp can be limited.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+    limit:
+      name: Brightness limit while the door is open
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+    other_lights:
+      name: Further lights (optional)
+      description: E.g. a hallway or stairway that may stay a bit brighter.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+    other_limit:
+      name: Brightness limit for the further lights
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+    months:
+      name: Active in these months
+      default: ["5", "6", "7", "8", "9"]
+      selector:
+        select:
+          multiple: true
+          options:
+            - {label: January, value: "1"}
+            - {label: February, value: "2"}
+            - {label: March, value: "3"}
+            - {label: April, value: "4"}
+            - {label: May, value: "5"}
+            - {label: June, value: "6"}
+            - {label: July, value: "7"}
+            - {label: August, value: "8"}
+            - {label: September, value: "9"}
+            - {label: October, value: "10"}
+            - {label: November, value: "11"}
+            - {label: December, value: "12"}
+
+mode: queued
+max: 20
+
+variables:
+  door: !input door
+  room_lights: !input lights
+  extra_lights: !input other_lights
+  all_lights: "{{ room_lights + extra_lights }}"
+  limit: !input limit
+  other_limit: !input other_limit
+  months: !input months
+  active: "{{ (now().month | string) in months }}"
+  snapshot: "{{ this.entity_id | replace('automation.', '') }}_lights"
+  max_level: >-
+    {% if trigger.entity_id is defined and trigger.entity_id in extra_lights %}{{ other_limit }}{% else %}{{ limit }}{% endif %}
+
+triggers:
+  - trigger: state
+    entity_id: !input door
+    from: "off"
+    to: "on"
+    id: opened
+  - trigger: state
+    entity_id: !input door
+    from: "on"
+    to: "off"
+    id: closed
+  - trigger: state
+    entity_id: !input lights
+    to: "on"
+    id: light
+  - trigger: state
+    entity_id: !input lights
+    attribute: brightness
+    id: light
+  - trigger: state
+    entity_id: !input other_lights
+    to: "on"
+    id: light
+  - trigger: state
+    entity_id: !input other_lights
+    attribute: brightness
+    id: light
+
+actions:
+  - choose:
+      - alias: Door opened – remember the lights and switch them off
+        conditions:
+          - condition: trigger
+            id: opened
+          - "{{ active }}"
+          - "{{ all_lights | select('is_state', 'on') | list | count > 0 }}"
+        sequence:
+          - action: scene.create
+            data:
+              scene_id: "{{ snapshot }}"
+              snapshot_entities: "{{ all_lights }}"
+          - action: light.turn_off
+            target:
+              entity_id: "{{ all_lights }}"
+            data:
+              transition: 2
+      - alias: Door closed – restore the lights
+        conditions:
+          - condition: trigger
+            id: closed
+          - "{{ states('scene.' ~ snapshot) not in ['unknown', 'unavailable'] }}"
+        sequence:
+          - action: scene.turn_on
+            target:
+              entity_id: "scene.{{ snapshot }}"
+            data:
+              transition: 2
+          - action: scene.delete
+            target:
+              entity_id: "scene.{{ snapshot }}"
+      - alias: Door open – limit a light that was switched on
+        conditions:
+          - condition: trigger
+            id: light
+          - "{{ active and is_state(door, 'on') }}"
+          - "{{ is_state(trigger.entity_id, 'on') and (state_attr(trigger.entity_id, 'brightness') | int(255)) > ((max_level | float) * 2.55) | round(0) + 3 }}"
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: "{{ trigger.entity_id }}"
+            data:
+              brightness_pct: "{{ max_level | int }}"

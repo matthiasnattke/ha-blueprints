@@ -1,0 +1,146 @@
+blueprint:
+  name: Window open – ventilation reminder
+  description: >
+    Sends a push notification when a window or door has been open for a while
+    and it is cold outside. A second reminder follows later. The notification
+    disappears again when the window is closed.
+
+    Works with door/window contacts and with the "open window detected" sensor
+    of radiator thermostats (e.g. FRITZ!DECT, Tado, Homematic).
+  domain: automation
+  source_url: https://github.com/matthiasnattke/ha-blueprints/blob/main/blueprints/automation/window_open_ventilation_reminder.yaml
+  input:
+    windows:
+      name: Windows or doors
+      description: Contacts or "open window detected" sensors. Each one gets its own notification.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: binary_sensor
+    outdoor_temperature:
+      name: Outdoor temperature
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: temperature
+    colder_than:
+      name: Remind only when colder than
+      default: 10
+      selector:
+        number:
+          min: -20
+          max: 30
+          step: 1
+          unit_of_measurement: °C
+    first_after:
+      name: First reminder after
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 120
+          unit_of_measurement: min
+    second_after:
+      name: Second reminder after
+      default: 30
+      selector:
+        number:
+          min: 2
+          max: 240
+          unit_of_measurement: min
+    notify_device:
+      name: Phone
+      description: Device with the Home Assistant Companion app
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    quiet_start:
+      name: No reminders after
+      default: "23:00:00"
+      selector:
+        time: {}
+    quiet_end:
+      name: No reminders before
+      default: "07:00:00"
+      selector:
+        time: {}
+    title:
+      name: Title
+      default: "{{ name }} is open"
+      selector:
+        text: {}
+    message:
+      name: Message
+      description: "Available: {{ name }}, {{ minutes }}, {{ outside }}"
+      default: "Open for {{ minutes }} minutes – it is {{ outside }} °C outside. Aired enough?"
+      selector:
+        text:
+          multiline: true
+
+mode: parallel
+max: 20
+
+variables:
+  first_after: !input first_after
+  second_after: !input second_after
+  outdoor: !input outdoor_temperature
+  name: "{{ state_attr(trigger.entity_id, 'friendly_name') or trigger.entity_id }}"
+  tag: "ventilation-{{ trigger.entity_id | replace('.', '-') }}"
+  minutes: "{{ first_after if trigger.id == 'first' else second_after }}"
+  outside: "{{ states(outdoor) | float(0) | round(0) | int }}"
+
+triggers:
+  - trigger: state
+    entity_id: !input windows
+    to: "on"
+    for:
+      minutes: !input first_after
+    id: first
+  - trigger: state
+    entity_id: !input windows
+    to: "on"
+    for:
+      minutes: !input second_after
+    id: second
+  - trigger: state
+    entity_id: !input windows
+    from: "on"
+    to: "off"
+    id: closed
+
+actions:
+  - choose:
+      - alias: Window closed – remove the notification
+        conditions:
+          - condition: trigger
+            id: closed
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            message: clear_notification
+            data:
+              tag: "{{ tag }}"
+      - alias: Window open too long – remind
+        conditions:
+          - condition: trigger
+            id: [first, second]
+          - condition: numeric_state
+            entity_id: !input outdoor_temperature
+            below: !input colder_than
+          - condition: time
+            after: !input quiet_end
+            before: !input quiet_start
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            title: !input title
+            message: !input message
+            data:
+              tag: "{{ tag }}"
+              push:
+                interruption-level: time-sensitive
