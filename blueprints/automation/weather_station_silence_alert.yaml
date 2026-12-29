@@ -1,0 +1,163 @@
+blueprint:
+  name: Weather station silent – alert
+  description: >
+    Sends a push notification when a weather station stops sending – usually
+    empty batteries in the outdoor unit. If you also choose a sensor of the
+    indoor console or gateway, the message tells you where to look: outdoor unit
+    silent (batteries, radio) or no data at all (power, Wi-Fi). At night it
+    stays quiet and catches up in the morning, then repeats every morning until
+    the station is back. When data returns, the notification disappears.
+
+    Works with any sensor that reports regularly, for example temperature or
+    wind speed of an Ecowitt, Netatmo or Davis station.
+  domain: automation
+  source_url: https://github.com/matthiasnattke/ha-blueprints/blob/main/blueprints/automation/weather_station_silence_alert.yaml
+  input:
+    outdoor:
+      name: Outdoor sensor
+      description: A sensor of the outdoor unit that reports often, e.g. wind speed or outdoor temperature.
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    console:
+      name: Indoor sensor (optional)
+      description: A sensor measured by the indoor console or gateway itself, e.g. indoor temperature or air pressure.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    minutes:
+      name: Silent for at least
+      description: Must be longer than the normal reporting interval of the station.
+      default: 30
+      selector:
+        number:
+          min: 5
+          max: 1440
+          unit_of_measurement: min
+    notify_device:
+      name: Phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+    quiet_start:
+      name: No alerts after
+      default: "22:00:00"
+      selector:
+        time: {}
+    quiet_end:
+      name: No alerts before
+      description: An outage during the night is reported at this time.
+      default: "08:00:00"
+      selector:
+        time: {}
+    outdoor_title:
+      name: Title – outdoor unit silent
+      default: "🔋 Weather station: outdoor unit silent"
+      selector:
+        text: {}
+    outdoor_message:
+      name: Message – outdoor unit silent
+      default: "No data from the outdoor unit. The batteries are probably empty."
+      selector:
+        text:
+          multiline: true
+    console_title:
+      name: Title – no data at all
+      default: "📡 Weather station offline"
+      selector:
+        text: {}
+    console_message:
+      name: Message – no data at all
+      default: "The station sends nothing at all. Please check power and Wi-Fi of the console or gateway."
+      selector:
+        text:
+          multiline: true
+
+mode: queued
+max: 5
+
+trigger_variables:
+  outdoor: !input outdoor
+  console: !input console
+  minutes: !input minutes
+
+variables:
+  outdoor: !input outdoor
+  console: !input console
+  minutes: !input minutes
+  outdoor_title: !input outdoor_title
+  outdoor_message: !input outdoor_message
+  console_title: !input console_title
+  console_message: !input console_message
+  tag: "station-silent-{{ outdoor | replace('.', '-') }}"
+  outdoor_silent: >-
+    {% set s = states[outdoor] %}
+    {{ s is none or (now() - (s.last_changed if s.state in ['unavailable', 'unknown'] else s.last_reported)).total_seconds() > minutes * 60 }}
+  console_silent: >-
+    {% set s = states[console] if console else none %}
+    {{ s is not none and (now() - (s.last_changed if s.state in ['unavailable', 'unknown'] else s.last_reported)).total_seconds() > minutes * 60 }}
+
+triggers:
+  - trigger: template
+    value_template: >-
+      {% set s = states[outdoor] %}
+      {{ s is not none and (now() - (s.last_changed if s.state in ['unavailable', 'unknown'] else s.last_reported)).total_seconds() > minutes * 60 }}
+    id: silent
+  - trigger: template
+    value_template: >-
+      {% set s = states[console] if console else none %}
+      {{ s is not none and (now() - (s.last_changed if s.state in ['unavailable', 'unknown'] else s.last_reported)).total_seconds() > minutes * 60 }}
+    id: silent
+  - trigger: time
+    at: !input quiet_end
+    id: silent
+  - trigger: template
+    value_template: >-
+      {% set o = states[outdoor] %}
+      {% set c = states[console] if console else none %}
+      {{ o is not none and o.state not in ['unavailable', 'unknown']
+         and (now() - o.last_reported).total_seconds() < minutes * 60
+         and (c is none or (c.state not in ['unavailable', 'unknown']
+              and (now() - c.last_reported).total_seconds() < minutes * 60)) }}
+    for:
+      minutes: 10
+    id: back
+
+actions:
+  - choose:
+      - alias: Data is back – remove the notification
+        conditions:
+          - condition: trigger
+            id: back
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            message: clear_notification
+            data:
+              tag: "{{ tag }}"
+      - alias: Silent – alert
+        conditions:
+          - condition: trigger
+            id: silent
+          - condition: or
+            conditions:
+              - condition: time
+                after: !input quiet_end
+                before: !input quiet_start
+              - condition: template
+                value_template: "{{ trigger.platform == 'time' }}"
+          - condition: template
+            value_template: "{{ outdoor_silent or console_silent }}"
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            title: "{{ console_title if console_silent else outdoor_title }}"
+            message: "{{ console_message if console_silent else outdoor_message }}"
+            data:
+              tag: "{{ tag }}"
