@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/matthiasnattke/ha-blueprints/main/images/icon.png" alt="" width="96" height="96">
+</p>
+
 # Home Assistant Blueprints
 
 Small automations for everyday comfort at home.
